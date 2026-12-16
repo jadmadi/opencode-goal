@@ -12,7 +12,7 @@ commits: 01b3b8e..e3a9248
 
 **What was built** - A single-file OpenCode V2 plugin that sets a per-session
 stopping condition. On `session.execution.succeeded`, a judge model called
-through `ctx.generate.text` decides whether the condition is met. On an explicit
+through `ctx.experimental.generate.text` decides whether the condition is met. On an explicit
 `MET: no` the plugin posts a short nudge and continues, up to `GOAL_MAX`
 (default 5). Any other verdict stops the goal with status `givenup`.
 `GOAL_MODEL` overrides the judge model. The `/goal` command sets, shows, or
@@ -22,7 +22,7 @@ per session.
 **Verification** - `bun test`: 20 pass, 0 fail, 38 assertions. Live on the
 DeepSeek platform: a goal was set, one turn ran, and the status became `met`
 with the verdict "The assistant's response was the single word BANANA." Live on
-OpenCode Go: `ctx.generate.text` failed with `Request is missing
+OpenCode Go: `ctx.experimental.generate.text` failed with `Request is missing
 x-opencode-session`, so the goal stopped at `givenup` with 1/5 continuations and
 no nudge, and the message count held at 3 across 70s and 90s. An earlier live
 run looped; three causes were fixed. Two review rounds covered five findings,
@@ -34,7 +34,7 @@ with no session message.
 1. The first live test looped with dozens of nudges: the in-flight guard was set
    after an await, every plugin instance processed every event, and an
    unparseable judge verdict continued. All three are fixed.
-2. `ctx.generate.text` fails on OpenCode Go's gateway with MissingSessionID, so
+2. `ctx.experimental.generate.text` fails on OpenCode Go's gateway with MissingSessionID, so
    the judge cannot run there. `GOAL_MODEL` points the judge at a working
    provider.
 3. Showing status with a session message made the watcher judge its own status
@@ -56,7 +56,7 @@ A command sets a condition, and a judge decides when it is met.
   it.
 - A watcher follows the session event stream. When a turn ends, the plugin
   reads the recent conversation with `ctx.session.context` and asks a judge
-  model, through `ctx.generate.text`, whether the condition is met. The judge
+  model, through `ctx.experimental.generate.text`, whether the condition is met. The judge
   answers met or not met, with one sentence of reason.
 - When the condition is not met and the continuation count is under a cap, the
   plugin resumes work with `ctx.session.prompt` and a short nudge that names the

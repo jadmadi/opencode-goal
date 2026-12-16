@@ -18,10 +18,12 @@ function makeCtx(options: { verdict?: string; model?: any; location?: string } =
       get: async () => ({ model: options.model ?? { providerID: "test", id: "m" } }),
       prompt: async (input: any) => void prompts.push(input),
     },
-    generate: {
-      text: async (input: any) => {
-        generateCalls.push(input)
-        return { text: options.verdict ?? "MET: no\nREASON: not yet" }
+    experimental: {
+      generate: {
+        text: async (input: any) => {
+          generateCalls.push(input)
+          return { text: options.verdict ?? "MET: no\nREASON: not yet" }
+        },
       },
     },
     command: { transform: (callback: any) => callback({ add: (definition: any) => commands.push(definition) }) },
@@ -182,6 +184,29 @@ describe("setup", () => {
     const cleanup = await (plugin as any).setup(ctx)
     expect(commands.map((entry) => entry.name)).toEqual(["goal"])
     expect(typeof cleanup).toBe("function")
+  })
+
+  test("a new goal set while the judge is in flight is not overwritten", async () => {
+    const { ctx, store, commands } = makeCtx()
+    await (plugin as any).setup(ctx)
+    const run = (text: string) => commands[0].execute({ sessionID: "ses_1", prompt: { text } })
+    await run("old")
+    let release: (value: any) => void = () => {}
+    let started: () => void = () => {}
+    const gate = new Promise<any>((resolve) => (release = resolve))
+    const began = new Promise<void>((resolve) => (started = resolve))
+    ctx.experimental.generate.text = async () => {
+      started()
+      return gate
+    }
+    const pending = handleEvent(ctx, { type: "session.execution.succeeded", data: { sessionID: "ses_1" } })
+    await began
+    await run("new")
+    release({ text: "MET: no\nREASON: not met" })
+    await pending
+    expect((store.get("goal/ses_1") as any).condition).toBe("new")
+    expect((store.get("goal/ses_1") as any).status).toBe("active")
+    expect((store.get("goal/ses_1") as any).continuations).toBe(0)
   })
 
   test("sets, shows, and clears the goal", async () => {
