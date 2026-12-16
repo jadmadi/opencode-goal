@@ -13,7 +13,7 @@
 
 import { Plugin } from "@opencode/plugin"
 
-const VERSION = "2026.10.1"
+const VERSION = "2026.12.0"
 
 type Verdict = "yes" | "no" | "unknown"
 
@@ -23,6 +23,7 @@ interface GoalVerdict {
 }
 
 interface Goal {
+  id?: string
   condition: string
   status: "active" | "met" | "givenup"
   continuations: number
@@ -32,6 +33,25 @@ interface Goal {
 
 // One evaluation per session at a time within this plugin instance.
 const inflight = new Set<string>()
+
+// Serialize state changes per session so a judge cannot overwrite a newer goal.
+const goalQueues = new WeakMap<object, Map<string, Promise<unknown>>>()
+
+function withGoalLock<T>(ctx: any, sessionID: string, task: () => Promise<T>): Promise<T> {
+  let queues = goalQueues.get(ctx)
+  if (!queues) {
+    queues = new Map()
+    goalQueues.set(ctx, queues)
+  }
+  const previous = queues.get(sessionID) ?? Promise.resolve()
+  const run = previous.catch(() => undefined).then(task)
+  queues.set(sessionID, run)
+  const clear = () => {
+    if (queues.get(sessionID) === run) queues.delete(sessionID)
+  }
+  run.then(clear, clear)
+  return run
+}
 
 function maxContinuations(): number {
   const value = Number(process.env.GOAL_MAX)
@@ -101,7 +121,7 @@ function nudge(condition: string, reason: string): string {
 async function judge(ctx: any, model: any, condition: string, messages: unknown): Promise<GoalVerdict> {
   if (!model?.providerID || !model?.id) return { verdict: "unknown", reason: "no model available for the judge" }
   try {
-    const result = await ctx.generate.text({
+    const result = await ctx.experimental.generate.text({
       model: { providerID: model.providerID, id: model.id },
       prompt: judgePrompt(condition, messages),
     })
@@ -128,15 +148,23 @@ async function evaluateGoal(ctx: any, sessionID: string): Promise<void> {
   if (inflight.has(sessionID)) return
   inflight.add(sessionID)
   try {
-    const goal = await loadGoal(ctx, sessionID)
+    const goal = await withGoalLock(ctx, sessionID, () => loadGoal(ctx, sessionID))
     if (!goal || goal.status !== "active") return
     const messages = await ctx.session.context({ sessionID }).catch(() => [])
     const info: any = await ctx.session.get({ sessionID }).catch(() => undefined)
     const model = judgeModel(info?.model ?? info?.data?.model)
     const verdict = await judge(ctx, model, goal.condition, messages)
     const outcome = decide(goal, verdict)
-    await saveGoal(ctx, sessionID, outcome.goal)
-    if (outcome.action === "continue") {
+    const committed = await withGoalLock(ctx, sessionID, async () => {
+      const current = await loadGoal(ctx, sessionID)
+      if (!current || current.status !== "active") return false
+      if (current.id !== goal.id || current.condition !== goal.condition || current.continuations !== goal.continuations) {
+        return false
+      }
+      await saveGoal(ctx, sessionID, outcome.goal)
+      return true
+    })
+    if (committed && outcome.action === "continue") {
       await ctx.session.prompt({ sessionID, text: nudge(goal.condition, verdict.reason) })
     }
   } finally {
@@ -164,33 +192,36 @@ const plugin = Plugin.define({
         description: "Set, show, or clear the judged stopping condition for this session",
         execute: async ({ sessionID, prompt }: any) => {
           const text = typeof prompt?.text === "string" ? prompt.text.trim() : ""
-          const existing = await loadGoal(ctx, sessionID)
+          await withGoalLock(ctx, sessionID, async () => {
+            const existing = await loadGoal(ctx, sessionID)
 
-          if (!text || text.toLowerCase() === "status") {
-            const status = existing
-              ? [
-                  `Goal: ${existing.condition}`,
-                  `Status: ${existing.status}`,
-                  `Continues: ${existing.continuations}/${existing.max}`,
-                  `Last verdict: ${existing.lastReason ?? "(none)"}`,
-                  `goal ${VERSION}`,
-                ].join("\n")
-              : `No goal set. Use /goal <condition>.\ngoal ${VERSION}`
-            // Commands have no output channel, and a session message would start
-            // a turn that the goal watcher would judge. Surface it as an error.
-            throw new Error(status)
-          }
+            if (!text || text.toLowerCase() === "status") {
+              const status = existing
+                ? [
+                    `Goal: ${existing.condition}`,
+                    `Status: ${existing.status}`,
+                    `Continues: ${existing.continuations}/${existing.max}`,
+                    `Last verdict: ${existing.lastReason ?? "(none)"}`,
+                    `goal ${VERSION}`,
+                  ].join("\n")
+                : `No goal set. Use /goal <condition>.\ngoal ${VERSION}`
+              // Commands have no output channel, and a session message would start
+              // a turn that the goal watcher would judge. Surface it as an error.
+              throw new Error(status)
+            }
 
-          if (text.toLowerCase() === "clear") {
-            await ctx.storage.remove(goalKey(sessionID))
-            return
-          }
+            if (text.toLowerCase() === "clear") {
+              await ctx.storage.remove(goalKey(sessionID))
+              return
+            }
 
-          await saveGoal(ctx, sessionID, {
-            condition: text,
-            status: "active",
-            continuations: 0,
-            max: maxContinuations(),
+            await saveGoal(ctx, sessionID, {
+              id: crypto.randomUUID(),
+              condition: text,
+              status: "active",
+              continuations: 0,
+              max: maxContinuations(),
+            })
           })
         },
       })

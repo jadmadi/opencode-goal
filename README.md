@@ -23,9 +23,9 @@ curl -fsSL \
   -o ~/.config/opencode/plugins/goal.ts
 ```
 
-For one project, put it in `.opencode/plugins/`. Tested against OpenCode v2.1.4.
+For one project, put it in `.opencode/plugins/`. Tested against OpenCode v2.5.1.
 
-To pin a release, replace `main` in the URL with a tag such as `v2026.10.1`.
+To pin a release, replace `main` in the URL with a tag such as `v2026.12.0`.
 
 ## Use
 
@@ -65,14 +65,17 @@ The value is a `provider/model` ref, the same form `opencode2 models` prints.
 - The turn-end signal is `session.execution.succeeded` from the plugin event
   stream. `session.idle` exists in the event manifest but did not fire in
   testing, so it is not used.
-- The judge runs through `ctx.generate.text`, a transient call that does not
-  join the conversation.
+- The judge runs through `ctx.experimental.generate.text`, a transient call
+  that does not join the conversation.
 - State is per session, in `ctx.storage` under `goal/<sessionID>`.
+- A new `/goal` replaces the current one; an in-flight judge for an older goal
+  is discarded and cannot overwrite the new goal.
 
 ## Tests
 
 ```sh
 bun test
+aube run test:tear
 ```
 
 ## Attribution
